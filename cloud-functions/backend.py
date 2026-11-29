@@ -1,9 +1,10 @@
 """JMComic core: no downloader mutation, global image capture or self-proxy."""
+import hashlib
 import io
 import math
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from flask import jsonify, request
 from jmcomic import JmOption, JmImageTool, JmModuleConfig
@@ -35,6 +36,10 @@ def album_data(item_id):
     album = client().get_album_detail(item_id)
     return {"id":item_id,"name":album.name,"pages":album.page_count,"views":album.views,
             "tags":album.tags,"episodes":[list(item) for item in album.episode_list]}
+
+
+def photo_token(photo):
+    return hashlib.sha256("|".join(str(image.get("filename") or image.get("url") or "") for image in photo["images"]).encode()).hexdigest()[:16]
 
 
 @memoize(600)
@@ -82,7 +87,7 @@ def health():
 @app.get("/config/")
 def config():
     return jsonify({"JMComic":{"name":"JMComic","apiUrl":public_url(),"detailPath":"/album/<id>",
-        "photoPath":"/photo/<id>/chapter/<chapter>","searchPath":"/search/<text>/<page>","type":"jmcomic","idType":"numeric"}})
+        "photoPath":"/photo/<id>/chapter/<chapter>","searchPath":"/search/<text>/<page>","type":"jmcomic","idType":"numeric","lvgl":True}})
 
 
 @app.get("/album/<int:item_id>")
@@ -90,7 +95,12 @@ def config():
 def album(item_id):
     info = album_data(item_id)
     return jsonify(item_id=item_id,name=info["name"],page_count=info["pages"],views=info["views"],
-        tags=info["tags"],total_chapters=len(info["episodes"]),cover=public_url()+f"/album/{item_id}/cover")
+        tags=info["tags"],total_chapters=len(info["episodes"]),cover=public_url()+f"/image/cover/{item_id}/cover.jpg")
+
+
+@app.get("/image/cover/<int:item_id>/<filename>")
+def stable_cover(item_id,filename):
+    return cover(item_id)
 
 
 @app.get("/album/<int:item_id>/cover")
@@ -117,7 +127,7 @@ def search(value,page=1):
         raise ApiError(400,"无效关键词或页码")
     result = search_data(value,page)
     for item in result["results"]:
-        item["cover_url"] = public_url()+f"/album/{item['comic_id']}/cover"
+        item["cover_url"] = public_url()+f"/image/cover/{item['comic_id']}/cover.jpg"
     return jsonify(result)
 
 
@@ -128,8 +138,27 @@ def photo_list(item_id,chapter):
         raise ApiError(404,"Chapter not found")
     photo_id = info["episodes"][chapter-1][0]
     photo = photo_data(photo_id)
-    return jsonify(title=photo["name"],images=[{"url":public_url()+f"/photo/{photo_id}/{photo_id}_{page}.jpg"}
-        for page in range(1,len(photo["images"])+1)])
+    token = photo_token(photo)
+    return jsonify(title=photo["name"],images=[{"url":public_url()+f"/image/chapter/{photo_id}/{token}/{quote(str(image.get('filename') or f'{page}.jpg'), safe='')}"}
+        for page, image in enumerate(photo["images"], 1)])
+
+
+@app.get("/image/chapter/<int:photo_id>/<content_hash>/<path:page>")
+def stable_page(photo_id,content_hash,page):
+    photo = photo_data(photo_id)
+    if photo_token(photo) != content_hash:
+        raise ApiError(404,"图片内容版本已变更，请重新获取章节列表")
+    number = 0
+    if re.fullmatch(r"[1-9]\d*(?:\.jpg)?",page):
+        number = int(page.split(".")[0])
+    else:
+        for index, image in enumerate(photo["images"], 1):
+            if str(image.get("filename") or f"{index}.jpg") == page:
+                number = index
+                break
+    if not 1 <= number <= len(photo["images"]):
+        raise ApiError(404,"Page not found")
+    return serve(["stable-page",photo_id,content_hash,number],lambda:decoded_page(photo_id,number))
 
 
 @app.get("/photo/<int:item_id>")
