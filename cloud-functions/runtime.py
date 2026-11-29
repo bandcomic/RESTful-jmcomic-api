@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import requests as network
 from flask import Flask, Response, g, has_request_context, jsonify, request
+from werkzeug.exceptions import HTTPException
 from PIL import Image
 
 VERSION = "indexed8-v3"
@@ -360,6 +361,7 @@ def _flask(name):
 
 def create_app(name):
     app = _flask(name)
+    app.url_map.strict_slashes = False
     app.json.ensure_ascii = False
     original_wsgi=app.wsgi_app
     def path_fix(environ,start_response):
@@ -386,6 +388,10 @@ def create_app(name):
         if response.status_code in (429,503):
             response.headers.setdefault("Retry-After","2")
         return response
+    @app.errorhandler(HTTPException)
+    def http_error(e):
+        message = "路由未找到" if e.code == 404 else "请求方法不允许" if e.code == 405 else (e.description or "请求失败")
+        return jsonify(code=e.code, message=message), e.code
     @app.errorhandler(ApiError)
     def error(e):
         return jsonify(code=e.status,message=e.message),e.status,{"Retry-After":str(e.retry_after)}
